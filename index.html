@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>피카츄 배구</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    background: #0d1117;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Arial Black', Arial, sans-serif;
+    user-select: none;
+}
+h1 {
+    color: #FFD700;
+    font-size: 2rem;
+    text-shadow: 2px 2px 8px rgba(255,215,0,0.4);
+    margin-bottom: 12px;
+    letter-spacing: 4px;
+}
+canvas {
+    border: 3px solid #FFD700;
+    border-radius: 8px;
+    box-shadow: 0 0 40px rgba(255,215,0,0.2);
+}
+#info {
+    color: #777;
+    margin-top: 10px;
+    font-size: 13px;
+    font-family: Arial, sans-serif;
+}
+#info b { color: #FFD700; }
+</style>
+</head>
+<body>
+<h1>⚡ 피카츄 배구 ⚡</h1>
+<canvas id="c" width="800" height="480"></canvas>
+<div id="info">
+  P1: <b>A</b>/<b>D</b> 이동 &nbsp;<b>W</b> 점프 &nbsp;&nbsp;|&nbsp;&nbsp;
+  P2: <b>←</b>/<b>→</b> 이동 &nbsp;<b>↑</b> 점프 &nbsp;&nbsp;|&nbsp;&nbsp;
+  먼저 <b>15</b>점 득점 시 승리 &nbsp;&nbsp;|&nbsp;&nbsp; <b>R</b> 재시작
+</div>
+
+<script>
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+const W = 800, H = 480;
+
+// Layout constants
+const GY    = 400;       // ground y
+const NX    = W / 2;     // net center x
+const NH    = 130;       // net height
+const NW    = 12;        // net width
+const PR    = 30;        // player hitbox radius
+const BR    = 18;        // ball radius
+const SPD   = 5;         // player speed
+const JUMP  = -14;       // jump velocity
+const GRAV  = 0.5;       // gravity
+const WIN   = 15;        // winning score
+
+// Game state
+let state    = 'playing'; // 'playing' | 'point' | 'gameover'
+let ptTimer  = 0;
+let scorer   = 0;
+
+const K = {};
+window.addEventListener('keydown', e => {
+    K[e.key] = true;
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+});
+window.addEventListener('keyup', e => { K[e.key] = false; });
+
+// Players — p.y = CENTER of hitbox circle
+const p1 = { x:200, y:GY-PR, vx:0, vy:0, grounded:true, score:0, face:1,
+              L:'a', R:'d', J:'w' };
+const p2 = { x:600, y:GY-PR, vx:0, vy:0, grounded:true, score:0, face:-1,
+              L:'ArrowLeft', R:'ArrowRight', J:'ArrowUp' };
+const players = [p1, p2];
+
+// Ball
+const ball = { x:200, y:GY-220, vx:5, vy:-3, rot:0 };
+
+function serveBall(side) {
+    ball.x   = side === 0 ? 200 : 600;
+    ball.y   = GY - 230;
+    ball.vx  = side === 0 ? 6 : -6;
+    ball.vy  = -4;
+    ball.rot = 0;
+}
+
+// ── Physics ──────────────────────────────────────────────────────
+
+function updatePlayer(p, idx) {
+    const minX = idx === 0 ? PR             : NX + NW/2 + PR;
+    const maxX = idx === 0 ? NX - NW/2 - PR : W - PR;
+
+    if      (K[p.L]) p.vx = -SPD;
+    else if (K[p.R]) p.vx =  SPD;
+    else             p.vx *= 0.72;
+
+    if (K[p.J] && p.grounded) { p.vy = JUMP; p.grounded = false; }
+
+    p.vy += GRAV;
+    p.x  += p.vx;
+    p.y  += p.vy;
+
+    if (p.y >= GY - PR)  { p.y = GY - PR; p.vy = 0; p.grounded = true; }
+    if (p.x < minX) { p.x = minX; p.vx = 0; }
+    if (p.x > maxX) { p.x = maxX; p.vx = 0; }
+}
+
+function ballHitPlayer(p) {
+    const dx = ball.x - p.x;
+    const dy = ball.y - p.y;
+    const d  = Math.hypot(dx, dy);
+    const md = BR + PR;
+    if (d >= md || d < 0.1) return;
+
+    const nx = dx / d, ny = dy / d;
+    // Push out
+    ball.x = p.x + nx * md;
+    ball.y = p.y + ny * md;
+    // Reflect relative velocity
+    const relDot = (ball.vx - p.vx) * nx + (ball.vy - p.vy) * ny;
+    ball.vx -= 2 * relDot * nx;
+    ball.vy -= 2 * relDot * ny;
+    // Player momentum transfer
+    ball.vx += p.vx * 0.45;
+    ball.vy += p.vy * 0.25;
+    // Always send up
+    if (ball.vy > -4) ball.vy = -9;
+    // Speed cap
+    const spd = Math.hypot(ball.vx, ball.vy);
+    if (spd > 18) { ball.vx = ball.vx/spd*18; ball.vy = ball.vy/spd*18; }
+}
+
+function updateBall() {
+    ball.vy  += GRAV;
+    ball.x   += ball.vx;
+    ball.y   += ball.vy;
+    ball.rot += ball.vx * 0.04;
+
+    // Side walls
+    if (ball.x - BR < 0)  { ball.x = BR;   ball.vx =  Math.abs(ball.vx); }
+    if (ball.x + BR > W)  { ball.x = W-BR; ball.vx = -Math.abs(ball.vx); }
+    // Ceiling
+    if (ball.y - BR < 0)  { ball.y = BR;   ball.vy =  Math.abs(ball.vy); }
+
+    // Net collision
+    const netL = NX - NW/2, netR = NX + NW/2, netTop = GY - NH;
+    if (ball.x + BR > netL && ball.x - BR < netR && ball.y + BR > netTop) {
+        if (ball.y - BR < netTop) {
+            // Hit top of net
+            ball.y  = netTop - BR;
+            ball.vy = -Math.abs(ball.vy) * 0.65;
+            ball.vx *= 0.8;
+        } else {
+            // Hit side of net
+            if (ball.x < NX) { ball.x = netL - BR; ball.vx = -Math.abs(ball.vx) * 0.72; }
+            else              { ball.x = netR + BR; ball.vx =  Math.abs(ball.vx) * 0.72; }
+        }
+    }
+
+    // Ball touches ground → point
+    if (ball.y + BR >= GY) {
+        scorer = ball.x < NX ? 1 : 0; // opposite side scores
+        players[scorer].score++;
+        state   = 'point';
+        ptTimer = 110;
+    }
+}
+
+// ── Drawing ──────────────────────────────────────────────────────
+
+function drawBG() {
+    const sky = ctx.createLinearGradient(0, 0, 0, GY);
+    sky.addColorStop(0, '#4a9fd4');
+    sky.addColorStop(1, '#c8e8f5');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, GY);
+
+    // Clouds
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    [[110,55,45],[290,42,38],[540,65,50],[700,48,40]].forEach(([cx,cy,r]) => {
+        ctx.beginPath(); ctx.arc(cx,      cy,   r,       0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(cx+r*.6, cy+6, r*0.68,  0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(cx-r*.6, cy+6, r*0.65,  0, Math.PI*2); ctx.fill();
+    });
+
+    // Sun
+    ctx.fillStyle = '#FFE040';
+    ctx.beginPath(); ctx.arc(710, 72, 38, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#FFD700'; ctx.lineWidth = 3;
+    for (let i = 0; i < 8; i++) {
+        const a = i / 8 * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(710 + Math.cos(a)*46, 72 + Math.sin(a)*46);
+        ctx.lineTo(710 + Math.cos(a)*60, 72 + Math.sin(a)*60);
+        ctx.stroke();
+    }
+
+    // Ground
+    const gnd = ctx.createLinearGradient(0, GY, 0, H);
+    gnd.addColorStop(0,   '#5cb85c');
+    gnd.addColorStop(0.1, '#4cae4c');
+    gnd.addColorStop(1,   '#357a35');
+    ctx.fillStyle = gnd;
+    ctx.fillRect(0, GY, W, H - GY);
+
+    // Ground line
+    ctx.strokeStyle = '#3a9a3a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, GY); ctx.lineTo(W, GY); ctx.stroke();
+
+    // Court divider on ground
+    ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 2;
+    ctx.setLineDash([8, 8]);
+    ctx.beginPath(); ctx.moveTo(NX, GY); ctx.lineTo(NX, H); ctx.stroke();
+    ctx.setLineDash([]);
+}
+
+function drawNet() {
+    const netL = NX - NW/2, netTop = GY - NH;
+
+    // Post shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.fillRect(netL + 4, netTop, NW, NH);
+
+    // Post
+    ctx.fillStyle = '#6d4c41';
+    ctx.fillRect(netL - 2, netTop - 8, NW + 4, NH + 8);
+
+    // Net mesh
+    ctx.strokeStyle = 'rgba(240,240,240,0.75)'; ctx.lineWidth = 1;
+    for (let y = netTop; y <= GY; y += 13) {
+        ctx.beginPath(); ctx.moveTo(netL, y); ctx.lineTo(netL+NW, y); ctx.stroke();
+    }
+    for (let x = netL; x <= netL+NW; x += 5) {
+        ctx.beginPath(); ctx.moveTo(x, netTop); ctx.lineTo(x, GY); ctx.stroke();
+    }
+
+    // Top tape
+    ctx.fillStyle = '#d32f2f';
+    ctx.fillRect(netL - 3, netTop - 6, NW + 6, 7);
+    ctx.fillStyle = 'white';
+    ctx.fillRect(netL - 3, netTop - 6, NW + 6, 3);
+}
+
+function drawPikachu(px, py, face) {
+    ctx.save();
+    ctx.translate(px, py);
+    if (face === -1) ctx.scale(-1, 1);
+
+    const R = PR;
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.13)';
+    ctx.beginPath();
+    ctx.ellipse(0, R + 3, R * 1.15, R * 0.22, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ── Lightning bolt tail (drawn behind body) ──
+    const tx = -R * 0.72, ty = -R * 0.48;
+    ctx.fillStyle   = '#FFD700';
+    ctx.strokeStyle = '#c8a000';
+    ctx.lineWidth   = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(tx,             ty);
+    ctx.lineTo(tx - R*0.28,   ty - R*0.38);
+    ctx.lineTo(tx - R*0.08,   ty - R*0.44);
+    ctx.lineTo(tx - R*0.48,   ty - R*0.96);
+    ctx.lineTo(tx - R*0.14,   ty - R*0.98);
+    ctx.lineTo(tx + R*0.02,   ty - R*0.50);
+    ctx.lineTo(tx + R*0.12,   ty - R*0.35);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+
+    // ── Body ──
+    ctx.fillStyle   = '#FFD700';
+    ctx.strokeStyle = '#c8a000';
+    ctx.lineWidth   = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, -R * 0.08, R * 0.84, R * 0.9, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Back stripes (only on left/back side since we draw facing right)
+    ctx.strokeStyle = '#7a5500'; ctx.lineWidth = 2.8; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-R*0.42, -R*0.52); ctx.lineTo(-R*0.64, -R*0.14); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-R*0.22, -R*0.44); ctx.lineTo(-R*0.44, -R*0.04); ctx.stroke();
+
+    // ── Head ──
+    const hx = R * 0.1, hy = -R * 1.04;
+    ctx.fillStyle   = '#FFD700';
+    ctx.strokeStyle = '#c8a000';
+    ctx.lineWidth   = 1.8;
+    ctx.beginPath(); ctx.arc(hx, hy, R * 0.7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    // ── Ears ──
+    function drawEar(ex, ey, side) {
+        const s = side; // 1=right ear, -1=left ear
+        ctx.fillStyle   = '#FFD700';
+        ctx.strokeStyle = '#c8a000';
+        ctx.lineWidth   = 1;
+        ctx.beginPath();
+        ctx.moveTo(ex + s*R*0.12,  ey - R*0.5);
+        ctx.lineTo(ex + s*R*0.3,   ey - R*1.38);
+        ctx.lineTo(ex - s*R*0.08,  ey - R*0.55);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Black tip
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.moveTo(ex + s*R*0.16,  ey - R*1.1);
+        ctx.lineTo(ex + s*R*0.3,   ey - R*1.38);
+        ctx.lineTo(ex + s*R*0.04,  ey - R*1.16);
+        ctx.closePath(); ctx.fill();
+    }
+    drawEar(hx - R*0.38, hy, -1); // left ear
+    drawEar(hx + R*0.38, hy,  1); // right ear
+
+    // ── Eyes ──
+    const ey = hy - R * 0.06;
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.arc(hx - R*0.22, ey, R*0.09, 0, Math.PI*2); ctx.fill(); // far eye (smaller)
+    ctx.beginPath(); ctx.arc(hx + R*0.28, ey, R*0.13, 0, Math.PI*2); ctx.fill(); // near eye
+    ctx.fillStyle = 'white';
+    ctx.beginPath(); ctx.arc(hx + R*0.32, ey - R*0.05, R*0.05, 0, Math.PI*2); ctx.fill();
+
+    // ── Cheeks ──
+    ctx.fillStyle = '#FF6060'; ctx.globalAlpha = 0.8;
+    ctx.beginPath(); ctx.ellipse(hx - R*0.38, ey + R*0.12, R*0.21, R*0.14, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(hx + R*0.48, ey + R*0.12, R*0.21, R*0.14, 0, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // ── Nose ──
+    ctx.fillStyle = '#5a3000';
+    ctx.beginPath(); ctx.ellipse(hx + R*0.56, ey - R*0.05, R*0.06, R*0.04, 0, 0, Math.PI*2); ctx.fill();
+
+    // ── Mouth ──
+    ctx.strokeStyle = '#5a3000'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(hx + R*0.42, ey + R*0.1, R*0.16, 0.1, Math.PI - 0.1); ctx.stroke();
+
+    // ── Front arm ──
+    ctx.fillStyle   = '#FFD700';
+    ctx.strokeStyle = '#c8a000'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.ellipse(R*0.72, -R*0.28, R*0.22, R*0.12, 0.4, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+    // ── Feet ──
+    ctx.fillStyle   = '#FFD700';
+    ctx.strokeStyle = '#c8a000'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.ellipse(-R*0.24, R*0.9, R*0.26, R*0.14, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse( R*0.22, R*0.9, R*0.26, R*0.14, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+    ctx.restore();
+}
+
+function drawBall() {
+    ctx.save();
+    ctx.translate(ball.x, ball.y);
+    ctx.rotate(ball.rot);
+
+    const r = BR;
+    const g = ctx.createRadialGradient(-r*0.32, -r*0.32, r*0.05, 0, 0, r);
+    g.addColorStop(0,   '#ffffff');
+    g.addColorStop(0.45,'#ffe87a');
+    g.addColorStop(1,   '#c89010');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2); ctx.fill();
+
+    // Seam lines
+    ctx.strokeStyle = 'rgba(140,95,0,0.55)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, r, -0.4, Math.PI+0.4); ctx.stroke();
+    ctx.beginPath(); ctx.arc(r*0.28, 0, r*0.78, Math.PI*0.5, Math.PI*1.5); ctx.stroke();
+
+    ctx.strokeStyle = '#8B6000'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+}
+
+function drawScore() {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
+    ctx.roundRect(W/2 - 115, 8, 230, 55, 10);
+    ctx.fill();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#aaa'; ctx.font = 'bold 13px Arial';
+    ctx.fillText('P1', W/2 - 72, 28);
+    ctx.fillText('P2', W/2 + 72, 28);
+
+    ctx.fillStyle = '#FFD700'; ctx.font = 'bold 30px Arial Black';
+    ctx.fillText(p1.score, W/2 - 46, 54);
+    ctx.fillStyle = 'white';
+    ctx.fillText(':', W/2, 54);
+    ctx.fillStyle = '#FFD700';
+    ctx.fillText(p2.score, W/2 + 46, 54);
+}
+
+function drawOverlay() {
+    if (state === 'point') {
+        ctx.fillStyle = 'rgba(0,0,0,0.52)';
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = '#FFD700'; ctx.font = 'bold 54px Arial Black'; ctx.textAlign = 'center';
+        ctx.fillText(`⚡ P${scorer + 1} 득점! ⚡`, W/2, H/2 - 12);
+        ctx.fillStyle = 'white'; ctx.font = '22px Arial';
+        ctx.fillText(`${p1.score} : ${p2.score}`, W/2, H/2 + 38);
+    }
+
+    if (state === 'gameover') {
+        const winner = p1.score >= WIN ? 1 : 2;
+        ctx.fillStyle = 'rgba(0,0,0,0.68)';
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = '#FFD700'; ctx.font = 'bold 58px Arial Black'; ctx.textAlign = 'center';
+        ctx.fillText(`🏆 P${winner} 승리! 🏆`, W/2, H/2 - 32);
+        ctx.fillStyle = 'white'; ctx.font = '24px Arial';
+        ctx.fillText(`최종 스코어: ${p1.score} : ${p2.score}`, W/2, H/2 + 18);
+        ctx.fillStyle = '#aaa'; ctx.font = '18px Arial';
+        ctx.fillText('[ R ] 키를 눌러 재시작', W/2, H/2 + 60);
+    }
+}
+
+// ── Game loop ─────────────────────────────────────────────────────
+
+function resetAll() {
+    players.forEach((p, i) => {
+        p.score    = 0;
+        p.x        = i === 0 ? 200 : 600;
+        p.y        = GY - PR;
+        p.vx       = 0; p.vy = 0;
+        p.grounded = true;
+        p.face     = i === 0 ? 1 : -1;
+    });
+    serveBall(0);
+    state = 'playing';
+}
+
+function loop() {
+    if (state === 'playing') {
+        players.forEach(updatePlayer);
+        players.forEach(ballHitPlayer);
+        updateBall();
+        players.forEach(p => { p.face = ball.x > p.x ? 1 : -1; });
+    }
+    else if (state === 'point') {
+        if (--ptTimer <= 0) {
+            if (p1.score >= WIN || p2.score >= WIN) {
+                state = 'gameover';
+            } else {
+                players.forEach((p, i) => {
+                    p.x = i === 0 ? 200 : 600;
+                    p.y = GY - PR;
+                    p.vx = 0; p.vy = 0;
+                    p.grounded = true;
+                });
+                serveBall(scorer);
+                state = 'playing';
+            }
+        }
+    }
+    else if (state === 'gameover') {
+        if (K['r'] || K['R']) resetAll();
+    }
+
+    // Render
+    ctx.clearRect(0, 0, W, H);
+    drawBG();
+    drawNet();
+    players.forEach(p => drawPikachu(p.x, p.y, p.face));
+    drawBall();
+    drawScore();
+    drawOverlay();
+
+    requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
